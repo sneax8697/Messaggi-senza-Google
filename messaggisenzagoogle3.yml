@@ -1,0 +1,1173 @@
+name: Build Messaggi APK
+
+# Workflow unico: genera l'intero progetto Android (Kotlin + Jetpack Compose) e compila l'APK.
+# Uso: mettilo in .github/workflows/build-apk.yml di un repository GitHub, poi
+# Actions -> "Build Messaggi APK" -> Run workflow -> scarica l'artifact "Messaggi-APK".
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accetta licenze Android SDK (SDK già presente sul runner)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Crea file Gradle
+        run: |
+          mkdir -p Messaggi/app/src/main/java/com/example/messaggi
+          mkdir -p Messaggi/app/src/main/res/values
+          cd Messaggi
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Messaggi"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.example.messaggi"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.messaggi"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.5")
+          }
+          EOF
+
+      - name: Crea manifest e risorse
+        run: |
+          cd Messaggi/app/src/main
+
+          cat > AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+              <uses-permission android:name="android.permission.READ_SMS" />
+              <uses-permission android:name="android.permission.SEND_SMS" />
+              <uses-permission android:name="android.permission.RECEIVE_SMS" />
+              <uses-permission android:name="android.permission.RECEIVE_MMS" />
+              <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+              <uses-permission android:name="android.permission.GET_ACCOUNTS" />
+              <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:allowBackup="false"
+                  android:label="Messaggi"
+                  android:supportsRtl="true"
+                  android:theme="@style/AppTheme">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <action android:name="android.intent.action.SENDTO" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                          <data android:scheme="mms" />
+                          <data android:scheme="mmsto" />
+                      </intent-filter>
+                  </activity>
+
+                  <receiver
+                      android:name=".SmsReceiver"
+                      android:exported="true"
+                      android:permission="android.permission.BROADCAST_SMS">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.SMS_DELIVER" />
+                      </intent-filter>
+                  </receiver>
+
+                  <receiver
+                      android:name=".MmsReceiver"
+                      android:exported="true"
+                      android:permission="android.permission.BROADCAST_WAP_PUSH">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.WAP_PUSH_DELIVER" />
+                          <data android:mimeType="application/vnd.wap.mms-message" />
+                      </intent-filter>
+                  </receiver>
+
+                  <service
+                      android:name=".RespondService"
+                      android:exported="true"
+                      android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">
+                      <intent-filter>
+                          <action android:name="android.intent.action.RESPOND_VIA_MESSAGE" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:scheme="sms" />
+                          <data android:scheme="smsto" />
+                          <data android:scheme="mms" />
+                          <data android:scheme="mmsto" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > res/values/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar" />
+          </resources>
+          EOF
+
+      - name: Crea sorgenti Kotlin (dati, SMS, contatti, ricevitori)
+        run: |
+          cd Messaggi/app/src/main/java/com/example/messaggi
+
+          cat > Data.kt <<'EOF'
+          package com.example.messaggi
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.BroadcastReceiver
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.IBinder
+          import android.provider.ContactsContract
+          import android.provider.Telephony
+          import android.telephony.SmsManager
+          import android.telephony.SubscriptionManager
+          import java.text.SimpleDateFormat
+          import java.util.Calendar
+          import java.util.Date
+          import java.util.Locale
+
+          data class Conv(
+              val id: Long, val address: String, val name: String, val hasName: Boolean,
+              val snippet: String, val date: Long, val unread: Int, val mine: Boolean
+          )
+
+          data class Msg(val id: Long, val body: String, val date: Long, val mine: Boolean)
+          data class Contact(val name: String, val number: String)
+
+          enum class Src { ALL, SIM1, SIM2, PHONE, GOOGLE }
+
+          fun fmt(n: String): String {
+              val d = n.filter { it.isDigit() || it == '+' }
+              val s = when {
+                  d.startsWith("+39") -> d.drop(3)
+                  d.startsWith("0039") -> d.drop(4)
+                  else -> d
+              }
+              return if (s.length == 10 && s.all { it.isDigit() })
+                  "${s.substring(0, 3)} ${s.substring(3, 6)} ${s.substring(6)}" else n
+          }
+
+          fun isDefaultSms(c: Context): Boolean {
+              if (Build.VERSION.SDK_INT >= 29) {
+                  try {
+                      val rm = c.getSystemService(android.app.role.RoleManager::class.java)
+                      if (rm.isRoleHeld(android.app.role.RoleManager.ROLE_SMS)) return true
+                  } catch (e: Exception) { }
+              }
+              return Telephony.Sms.getDefaultSmsPackage(c) == c.packageName
+          }
+
+          fun listTime(t: Long): String {
+              val now = System.currentTimeMillis()
+              val d = now - t
+              if (d < 60_000) return "Ora"
+              if (d < 3_600_000) return "${d / 60_000} min"
+              val a = Calendar.getInstance().apply { timeInMillis = t }
+              val b = Calendar.getInstance()
+              val sameYear = a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
+              val sameDay = sameYear && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+              return when {
+                  sameDay -> SimpleDateFormat("HH:mm", Locale.ITALIAN).format(Date(t))
+                  sameYear -> SimpleDateFormat("d MMM", Locale.ITALIAN).format(Date(t)).lowercase()
+                  else -> SimpleDateFormat("d MMM yy", Locale.ITALIAN).format(Date(t)).lowercase()
+              }
+          }
+
+          fun chatTime(t: Long): String {
+              val a = Calendar.getInstance().apply { timeInMillis = t }
+              val b = Calendar.getInstance()
+              val sameDay = a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+                  a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+              return if (sameDay) SimpleDateFormat("HH:mm", Locale.ITALIAN).format(Date(t))
+              else SimpleDateFormat("d MMM, HH:mm", Locale.ITALIAN).format(Date(t)).lowercase()
+          }
+
+          object Repo {
+              private val cache = HashMap<String, String?>()
+
+              fun name(c: Context, addr: String): String? {
+                  if (cache.containsKey(addr)) return cache[addr]
+                  var r: String? = null
+                  try {
+                      val u = Uri.withAppendedPath(
+                          ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(addr)
+                      )
+                      c.contentResolver.query(
+                          u, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null
+                      )?.use { if (it.moveToFirst()) r = it.getString(0) }
+                  } catch (e: Exception) { }
+                  cache[addr] = r
+                  return r
+              }
+
+              fun conversations(c: Context): List<Conv> {
+                  cache.clear()
+                  val first = LinkedHashMap<Long, Conv>()
+                  val unread = HashMap<Long, Int>()
+                  c.contentResolver.query(
+                      Telephony.Sms.CONTENT_URI,
+                      arrayOf("thread_id", "address", "body", "date", "type", "read"),
+                      null, null, "date DESC"
+                  )?.use { q ->
+                      while (q.moveToNext()) {
+                          val tid = q.getLong(0)
+                          val type = q.getInt(4)
+                          if (q.getInt(5) == 0 && type == 1) unread[tid] = (unread[tid] ?: 0) + 1
+                          if (!first.containsKey(tid)) {
+                              val addr = q.getString(1) ?: ""
+                              val nm = name(c, addr)
+                              first[tid] = Conv(
+                                  tid, addr, nm ?: fmt(addr), nm != null,
+                                  q.getString(2) ?: "", q.getLong(3), 0, type != 1
+                              )
+                          }
+                      }
+                  }
+                  return first.values.map { it.copy(unread = unread[it.id] ?: 0) }
+              }
+
+              fun messages(c: Context, tid: Long): List<Msg> {
+                  val out = ArrayList<Msg>()
+                  c.contentResolver.query(
+                      Telephony.Sms.CONTENT_URI,
+                      arrayOf("_id", "body", "date", "type"),
+                      "thread_id=? AND type!=3", arrayOf(tid.toString()), "date ASC"
+                  )?.use { q ->
+                      while (q.moveToNext())
+                          out.add(Msg(q.getLong(0), q.getString(1) ?: "", q.getLong(2), q.getInt(3) != 1))
+                  }
+                  return out
+              }
+
+              fun threadId(c: Context, addr: String): Long =
+                  try { Telephony.Threads.getOrCreateThreadId(c, addr) } catch (e: Exception) { 0L }
+
+              fun markRead(c: Context, tid: Long) {
+                  try {
+                      val v = ContentValues().apply { put("read", 1); put("seen", 1) }
+                      c.contentResolver.update(
+                          Telephony.Sms.CONTENT_URI, v, "thread_id=? AND read=0", arrayOf(tid.toString())
+                      )
+                  } catch (e: Exception) { }
+              }
+
+              fun delete(c: Context, tid: Long) {
+                  try { c.contentResolver.delete(Uri.parse("content://sms/conversations/$tid"), null, null) }
+                  catch (e: Exception) { }
+              }
+
+              @Suppress("DEPRECATION")
+              fun send(c: Context, tid: Long, addr: String, body: String) {
+                  val sm = if (Build.VERSION.SDK_INT >= 31)
+                      c.getSystemService(SmsManager::class.java)
+                          .createForSubscriptionId(SubscriptionManager.getDefaultSmsSubscriptionId())
+                  else SmsManager.getSmsManagerForSubscriptionId(SubscriptionManager.getDefaultSmsSubscriptionId())
+                  val parts = sm.divideMessage(body)
+                  sm.sendMultipartTextMessage(addr, null, parts, null, null)
+                  val v = ContentValues().apply {
+                      put("address", addr); put("body", body)
+                      put("date", System.currentTimeMillis()); put("read", 1)
+                      put("type", 2); put("thread_id", tid)
+                  }
+                  try { c.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, v) } catch (e: Exception) { }
+              }
+          }
+
+          object Contacts {
+              private const val G = "com.google"
+
+              private fun raws(c: Context): Map<Long, Pair<String, String>> {
+                  val m = HashMap<Long, Pair<String, String>>()
+                  c.contentResolver.query(
+                      ContactsContract.RawContacts.CONTENT_URI,
+                      arrayOf("_id", "account_type", "account_name"), "deleted=0", null, null
+                  )?.use { q ->
+                      while (q.moveToNext())
+                          m[q.getLong(0)] = (q.getString(1) ?: "") to (q.getString(2) ?: "")
+                  }
+                  return m
+              }
+
+              fun googleAccounts(c: Context): List<String> {
+                  val l = HashSet<String>()
+                  try { raws(c).values.filter { it.first == G }.forEach { l.add(it.second) } } catch (e: Exception) { }
+                  try {
+                      android.accounts.AccountManager.get(c).getAccountsByType(G).forEach { l.add(it.name) }
+                  } catch (e: Exception) { }
+                  return l.filter { it.isNotBlank() }.sorted()
+              }
+
+              private fun isSim(a: Pair<String, String>) =
+                  a.first.contains("sim", true) || a.second.contains("sim", true)
+
+              private fun phones(c: Context, f: (Pair<String, String>) -> Boolean): List<Contact> {
+                  val r = raws(c)
+                  val out = LinkedHashSet<Contact>()
+                  c.contentResolver.query(
+                      ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                      arrayOf("raw_contact_id", "display_name", "data1"), null, null, null
+                  )?.use { q ->
+                      while (q.moveToNext()) {
+                          val acc = r[q.getLong(0)] ?: continue
+                          if (!f(acc)) continue
+                          val num = q.getString(2) ?: continue
+                          val nm = q.getString(1)?.takeIf { it.isNotBlank() } ?: num
+                          out.add(Contact(nm, num))
+                      }
+                  }
+                  return out.toList()
+              }
+
+              @android.annotation.SuppressLint("MissingPermission")
+              private fun slots(c: Context): Map<Int, Int> = try {
+                  c.getSystemService(SubscriptionManager::class.java).activeSubscriptionInfoList
+                      ?.associate { it.simSlotIndex to it.subscriptionId } ?: emptyMap()
+              } catch (e: Exception) { emptyMap() }
+
+              private fun icc(c: Context, uri: String): List<Contact> {
+                  val out = ArrayList<Contact>()
+                  try {
+                      c.contentResolver.query(Uri.parse(uri), null, null, null, null)?.use { q ->
+                          val ni = q.getColumnIndex("name")
+                          val nu = q.getColumnIndex("number")
+                          if (ni < 0 || nu < 0) return out
+                          while (q.moveToNext()) {
+                              val num = q.getString(nu) ?: continue
+                              out.add(Contact(q.getString(ni)?.takeIf { it.isNotBlank() } ?: num, num))
+                          }
+                      }
+                  } catch (e: Exception) { }
+                  return out
+              }
+
+              private fun sim(c: Context, slot: Int): List<Contact> {
+                  val sub = slots(c)[slot]
+                  if (sub != null) {
+                      val l = icc(c, "content://icc/adn/subId/$sub")
+                      if (l.isNotEmpty()) return l
+                  }
+                  val accs = raws(c).values.filter { isSim(it) }.distinct().sortedBy { it.second }
+                  val chosen: List<Pair<String, String>> = when {
+                      accs.isEmpty() -> return emptyList()
+                      accs.size == 1 -> if (slot == 0) accs else emptyList()
+                      else -> accs.filter { it.second.contains("${slot + 1}") }
+                          .ifEmpty { listOfNotNull(accs.getOrNull(slot)) }
+                  }
+                  return phones(c) { it in chosen }
+              }
+
+              fun load(c: Context, src: Src, accs: Set<String>): List<Contact> = try {
+                  when (src) {
+                      Src.ALL -> (phones(c) { true } + sim(c, 0) + sim(c, 1)).distinct()
+                      Src.PHONE -> phones(c) { it.first != G && !isSim(it) }
+                      Src.GOOGLE -> phones(c) { it.first == G && (accs.isEmpty() || it.second in accs) }
+                      Src.SIM1 -> sim(c, 0)
+                      Src.SIM2 -> sim(c, 1)
+                  }
+              } catch (e: Exception) { emptyList() }
+          }
+
+          class SmsReceiver : BroadcastReceiver() {
+              override fun onReceive(c: Context, i: Intent) {
+                  val msgs = Telephony.Sms.Intents.getMessagesFromIntent(i) ?: return
+                  if (msgs.isEmpty()) return
+                  val addr = msgs[0].originatingAddress ?: return
+                  val body = msgs.joinToString("") { it.messageBody ?: "" }
+                  val v = ContentValues().apply {
+                      put("address", addr); put("body", body)
+                      put("date", System.currentTimeMillis())
+                      put("date_sent", msgs[0].timestampMillis)
+                      put("read", 0); put("seen", 0); put("type", 1)
+                  }
+                  c.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, v)
+
+                  val nm = c.getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("sms", "Messaggi", NotificationManager.IMPORTANCE_HIGH)
+                  )
+                  val pi = PendingIntent.getActivity(
+                      c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val title = Repo.name(c, addr) ?: fmt(addr)
+                  val n = Notification.Builder(c, "sms")
+                      .setSmallIcon(android.R.drawable.stat_notify_chat)
+                      .setContentTitle(title).setContentText(body)
+                      .setContentIntent(pi).setAutoCancel(true).build()
+                  try { nm.notify(addr.hashCode(), n) } catch (e: Exception) { }
+              }
+          }
+
+          class MmsReceiver : BroadcastReceiver() {
+              override fun onReceive(c: Context, i: Intent) { }
+          }
+
+          class RespondService : Service() {
+              override fun onBind(i: Intent?): IBinder? = null
+          }
+          EOF
+
+      - name: Crea interfaccia (Compose)
+        run: |
+          cd Messaggi/app/src/main/java/com/example/messaggi
+
+          cat > MainActivity.kt <<'EOF'
+          package com.example.messaggi
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.role.RoleManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.database.ContentObserver
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.Telephony
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.BackHandler
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.lazy.rememberLazyListState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.BasicTextField
+          import androidx.compose.foundation.text.KeyboardActions
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.automirrored.filled.ArrowBack
+          import androidx.compose.material.icons.automirrored.filled.Send
+          import androidx.compose.material.icons.filled.Call
+          import androidx.compose.material.icons.filled.MoreVert
+          import androidx.compose.material.icons.filled.Person
+          import androidx.compose.material.icons.filled.Videocam
+          import androidx.compose.material.icons.outlined.AddCircleOutline
+          import androidx.compose.material.icons.outlined.ChatBubbleOutline
+          import androidx.compose.material.icons.outlined.Search
+          import androidx.compose.material.icons.outlined.SentimentSatisfiedAlt
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.SolidColor
+          import androidx.compose.ui.platform.LocalConfiguration
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.core.content.ContextCompat
+          import androidx.lifecycle.Lifecycle
+          import androidx.lifecycle.LifecycleEventObserver
+          import androidx.lifecycle.compose.LocalLifecycleOwner
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enableEdgeToEdge()
+                  val start = intent?.data?.schemeSpecificPart?.substringBefore('?')
+                      ?.takeIf { it.isNotBlank() }
+                  setContent { AppTheme { App(start) } }
+              }
+          }
+
+          // ---------- Tema ----------
+
+          data class Pal(
+              val top: Color, val panel: Color, val card: Color, val text: Color, val sub: Color,
+              val sent: Color, val sentText: Color, val recv: Color, val recvText: Color,
+              val fab: Color, val fabText: Color, val badge: Color, val badgeText: Color,
+              val send: Color, val sendIcon: Color
+          )
+
+          val DarkPal = Pal(
+              Color(0xFF1D202B), Color(0xFF0F131C), Color(0xFF272A35), Color(0xFFE3E6F0), Color(0xFFC3C6D0),
+              Color(0xFFA8C1FF), Color(0xFF0B1F4A), Color(0xFF272A35), Color(0xFFE3E6F0),
+              Color(0xFF0B3A8C), Color(0xFFD8E2FF), Color(0xFFA8C1FF), Color(0xFF0B1F4A),
+              Color(0xFF47386E), Color(0xFFE9DDFF)
+          )
+          val LightPal = Pal(
+              Color(0xFFEEF1FA), Color(0xFFFFFFFF), Color(0xFFE6E9F3), Color(0xFF1B1E27), Color(0xFF52565F),
+              Color(0xFF1A5BD8), Color(0xFFFFFFFF), Color(0xFFE6E9F3), Color(0xFF1B1E27),
+              Color(0xFFD8E2FF), Color(0xFF0B1F4A), Color(0xFF1A5BD8), Color(0xFFFFFFFF),
+              Color(0xFFE9DDFF), Color(0xFF47386E)
+          )
+          val LocalPal = staticCompositionLocalOf { DarkPal }
+
+          @Composable
+          fun AppTheme(content: @Composable () -> Unit) {
+              val dark = androidx.compose.foundation.isSystemInDarkTheme()
+              CompositionLocalProvider(LocalPal provides if (dark) DarkPal else LightPal) {
+                  MaterialTheme(
+                      colorScheme = if (dark) darkColorScheme() else lightColorScheme(),
+                      content = content
+                  )
+              }
+          }
+
+          // ---------- Navigazione ----------
+
+          sealed class Screen {
+              object List : Screen()
+              object New : Screen()
+              data class Chat(val tid: Long, val address: String) : Screen()
+          }
+
+          @Composable
+          fun App(startAddr: String?) {
+              val ctx = LocalContext.current
+              val p = LocalPal.current
+              val perms = remember {
+                  buildList {
+                      add(Manifest.permission.READ_SMS); add(Manifest.permission.SEND_SMS)
+                      add(Manifest.permission.RECEIVE_SMS); add(Manifest.permission.RECEIVE_MMS)
+                      add(Manifest.permission.RECEIVE_WAP_PUSH); add(Manifest.permission.READ_CONTACTS)
+                      add(Manifest.permission.GET_ACCOUNTS); add(Manifest.permission.READ_PHONE_STATE)
+                      if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+                  }.toTypedArray()
+              }
+              fun has() = listOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.READ_CONTACTS)
+                  .all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+
+              var granted by remember { mutableStateOf(has()) }
+              val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+                  granted = has()
+              }
+              LaunchedEffect(Unit) { if (!granted) permLauncher.launch(perms) }
+
+              var ver by remember { mutableIntStateOf(0) }
+              var isDef by remember { mutableStateOf(isDefaultSms(ctx)) }
+              val lo = LocalLifecycleOwner.current
+              DisposableEffect(lo) {
+                  val o = LifecycleEventObserver { _, e ->
+                      if (e == Lifecycle.Event.ON_RESUME) {
+                          isDef = isDefaultSms(ctx)
+                          granted = has()
+                          ver++
+                      }
+                  }
+                  lo.lifecycle.addObserver(o)
+                  onDispose { lo.lifecycle.removeObserver(o) }
+              }
+              DisposableEffect(granted) {
+                  val o = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                      override fun onChange(selfChange: Boolean) { ver++ }
+                  }
+                  if (granted) ctx.contentResolver.registerContentObserver(Uri.parse("content://sms/"), true, o)
+                  onDispose { ctx.contentResolver.unregisterContentObserver(o) }
+              }
+
+              val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                  isDef = isDefaultSms(ctx)
+                  ver++
+              }
+              val askDefault: () -> Unit = {
+                  if (isDef) Toast.makeText(ctx, "Già app SMS predefinita", Toast.LENGTH_SHORT).show()
+                  else {
+                      val i = if (Build.VERSION.SDK_INT >= 29)
+                          ctx.getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_SMS)
+                      else Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                          .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, ctx.packageName)
+                      roleLauncher.launch(i)
+                  }
+              }
+
+              var screen by remember { mutableStateOf<Screen>(Screen.List) }
+              var handledStart by remember { mutableStateOf(false) }
+              LaunchedEffect(granted) {
+                  if (granted && startAddr != null && !handledStart) {
+                      handledStart = true
+                      val t = withContext(Dispatchers.IO) { Repo.threadId(ctx, startAddr) }
+                      screen = Screen.Chat(t, startAddr)
+                  }
+              }
+              BackHandler(screen != Screen.List) { screen = Screen.List }
+
+              if (!granted) {
+                  Column(
+                      Modifier.fillMaxSize().background(p.panel).padding(32.dp),
+                      verticalArrangement = Arrangement.Center,
+                      horizontalAlignment = Alignment.CenterHorizontally
+                  ) {
+                      Text("Servono i permessi per SMS e contatti", color = p.text, fontSize = 20.sp, textAlign = TextAlign.Center)
+                      Spacer(Modifier.height(20.dp))
+                      Button(onClick = { permLauncher.launch(perms) }) { Text("Concedi permessi") }
+                  }
+                  return
+              }
+
+              val convs by produceState(emptyList<Conv>(), ver) {
+                  value = withContext(Dispatchers.IO) { Repo.conversations(ctx) }
+              }
+
+              when (val s = screen) {
+                  Screen.List -> ListScreen(
+                      convs, isDef, askDefault,
+                      onOpen = { screen = Screen.Chat(it.id, it.address) },
+                      onNew = { screen = Screen.New }
+                  )
+                  Screen.New -> NewChat(
+                      onBack = { screen = Screen.List },
+                      onPick = { num ->
+                          val existing = convs.firstOrNull { it.address.filter(Char::isDigit).takeLast(9) == num.filter(Char::isDigit).takeLast(9) && num.any(Char::isDigit) }
+                          if (existing != null) screen = Screen.Chat(existing.id, existing.address)
+                          else {
+                              val clean = num.filter { it.isDigit() || it == '+' }
+                              val t = Repo.threadId(ctx, clean)
+                              screen = Screen.Chat(t, clean)
+                          }
+                      }
+                  )
+                  is Screen.Chat -> ChatScreen(
+                      s.tid, s.address, isDef, ver, askDefault,
+                      onBack = { screen = Screen.List }
+                  )
+              }
+          }
+
+          // ---------- Componenti comuni ----------
+
+          @Composable
+          fun Avatar(name: String, hasName: Boolean, size: Dp) {
+              val colors = listOf(0xFF4DD0E1, 0xFFFB8C3C, 0xFFEF6C5E, 0xFF66BB6A, 0xFFB05CFF, 0xFFFF5FB0)
+              val col = Color(colors[(name.hashCode() and 0x7fffffff) % colors.size])
+              val dark = Color(0xFF1C1B1F)
+              Box(Modifier.size(size).clip(CircleShape).background(col), contentAlignment = Alignment.Center) {
+                  val ch = name.firstOrNull()
+                  if (hasName && ch != null && ch.isLetter())
+                      Text(ch.uppercase(), color = dark, fontSize = (size.value * 0.5f).sp)
+                  else Icon(Icons.Filled.Person, null, tint = dark, modifier = Modifier.size(size * 0.62f))
+              }
+          }
+
+          // ---------- Elenco conversazioni ----------
+
+          @Composable
+          fun ListScreen(
+              convs: List<Conv>, isDef: Boolean, onDefault: () -> Unit,
+              onOpen: (Conv) -> Unit, onNew: () -> Unit
+          ) {
+              val p = LocalPal.current
+              var search by remember { mutableStateOf(false) }
+              var q by remember { mutableStateOf("") }
+              val shown = if (q.isBlank()) convs
+              else convs.filter { it.name.contains(q, true) || it.snippet.contains(q, true) }
+
+              Box(Modifier.fillMaxSize().background(p.top)) {
+                  Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                      Row(
+                          Modifier.fillMaxWidth().height(96.dp).padding(start = 20.dp, end = 20.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          if (search) {
+                              BasicTextField(
+                                  q, { q = it },
+                                  Modifier.weight(1f),
+                                  singleLine = true,
+                                  textStyle = TextStyle(color = p.text, fontSize = 22.sp),
+                                  cursorBrush = SolidColor(p.text),
+                                  decorationBox = { inner ->
+                                      Box { if (q.isEmpty()) Text("Cerca", color = p.sub, fontSize = 22.sp); inner() }
+                                  }
+                              )
+                          } else {
+                              Text("Messaggi", color = p.text, fontSize = 32.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                          }
+                          IconButton(onClick = { search = !search; q = "" }) {
+                              Icon(Icons.Outlined.Search, "Cerca", tint = p.text, modifier = Modifier.size(32.dp))
+                          }
+                          Spacer(Modifier.width(12.dp))
+                          Box(
+                              Modifier.size(52.dp).clip(CircleShape)
+                                  .background(Brush.linearGradient(listOf(Color(0xFF2EC4D6), Color(0xFF3A6BFF))))
+                                  .clickable { onDefault() },
+                              contentAlignment = Alignment.Center
+                          ) { Icon(Icons.Filled.Person, null, tint = Color.White, modifier = Modifier.size(32.dp)) }
+                      }
+                      Box(
+                          Modifier.weight(1f).fillMaxWidth()
+                              .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                              .background(p.panel)
+                      ) {
+                          LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp)) {
+                              if (!isDef) item {
+                                  Row(
+                                      Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(20.dp))
+                                          .background(p.card).clickable { onDefault() }.padding(16.dp)
+                                  ) { Text("Imposta Messaggi come app SMS predefinita per inviare e ricevere", color = p.text, fontSize = 15.sp) }
+                              }
+                              items(shown, key = { it.id }) { ConvRow(it) { onOpen(it) } }
+                          }
+                      }
+                  }
+                  ExtendedFloatingActionButton(
+                      onClick = onNew,
+                      modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp).height(64.dp),
+                      containerColor = p.fab, contentColor = p.fabText,
+                      shape = RoundedCornerShape(24.dp)
+                  ) {
+                      Icon(Icons.Outlined.ChatBubbleOutline, null, modifier = Modifier.size(30.dp))
+                      Spacer(Modifier.width(14.dp))
+                      Text("Avvia chat", fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                  }
+              }
+          }
+
+          @Composable
+          fun ConvRow(c: Conv, onClick: () -> Unit) {
+              val p = LocalPal.current
+              Row(
+                  Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 14.dp),
+                  verticalAlignment = Alignment.CenterVertically
+              ) {
+                  Avatar(c.name, c.hasName, 58.dp)
+                  Spacer(Modifier.width(16.dp))
+                  Column(Modifier.weight(1f)) {
+                      Text(c.name, color = p.text, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      Text(
+                          (if (c.mine) "Tu: " else "") + c.snippet,
+                          color = p.sub, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+                      )
+                  }
+                  Spacer(Modifier.width(12.dp))
+                  Column(horizontalAlignment = Alignment.End) {
+                      Text(listTime(c.date), color = p.sub, fontSize = 14.sp)
+                      if (c.unread > 0) {
+                          Spacer(Modifier.height(6.dp))
+                          Box(Modifier.size(24.dp).clip(CircleShape).background(p.badge), contentAlignment = Alignment.Center) {
+                              Text(minOf(c.unread, 99).toString(), color = p.badgeText, fontSize = 14.sp)
+                          }
+                      }
+                  }
+              }
+          }
+
+          // ---------- Conversazione ----------
+
+          sealed class Item {
+              data class T(val s: String) : Item()
+              data class B(val m: Msg, val first: Boolean, val last: Boolean) : Item()
+          }
+
+          fun buildItems(ms: List<Msg>): List<Item> {
+              val out = ArrayList<Item>()
+              val gap = 30 * 60_000L
+              ms.forEachIndexed { i, m ->
+                  val prev = ms.getOrNull(i - 1)
+                  val next = ms.getOrNull(i + 1)
+                  val showT = prev == null || m.date - prev.date > gap
+                  if (showT) out.add(Item.T(chatTime(m.date)))
+                  val first = showT || prev == null || prev.mine != m.mine
+                  val last = next == null || next.mine != m.mine || next.date - m.date > gap
+                  out.add(Item.B(m, first, last))
+              }
+              return out
+          }
+
+          @Composable
+          fun ChatScreen(
+              tid: Long, address: String, isDef: Boolean, ver: Int,
+              onDefault: () -> Unit, onBack: () -> Unit
+          ) {
+              val p = LocalPal.current
+              val ctx = LocalContext.current
+              val scope = rememberCoroutineScope()
+              val title = remember(address) { Repo.name(ctx, address) }
+              val display = title ?: fmt(address)
+              val msgs by produceState(emptyList<Msg>(), ver, tid) {
+                  value = withContext(Dispatchers.IO) { if (tid > 0) Repo.messages(ctx, tid) else emptyList() }
+              }
+              val items = remember(msgs) { buildItems(msgs) }
+              val state = rememberLazyListState()
+              var text by remember { mutableStateOf("") }
+              var menu by remember { mutableStateOf(false) }
+
+              LaunchedEffect(items.size) { if (items.isNotEmpty()) state.scrollToItem(items.lastIndex) }
+              LaunchedEffect(msgs.size, isDef) {
+                  if (isDef && tid > 0) withContext(Dispatchers.IO) { Repo.markRead(ctx, tid) }
+              }
+
+              fun doSend() {
+                  val t = text.trim()
+                  if (t.isEmpty()) return
+                  text = ""
+                  scope.launch(Dispatchers.IO) {
+                      try { Repo.send(ctx, tid, address, t) }
+                      catch (e: Exception) {
+                          withContext(Dispatchers.Main) {
+                              Toast.makeText(ctx, "Invio non riuscito", Toast.LENGTH_SHORT).show()
+                          }
+                      }
+                  }
+              }
+
+              Column(Modifier.fillMaxSize().background(p.top).statusBarsPadding()) {
+                  Row(
+                      Modifier.fillMaxWidth().height(88.dp).padding(horizontal = 12.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Indietro", tint = p.text, modifier = Modifier.size(30.dp)) }
+                      Spacer(Modifier.width(8.dp))
+                      Avatar(display, title != null, 46.dp)
+                      Spacer(Modifier.width(14.dp))
+                      Text(display, color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                      IconButton(onClick = {
+                          ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$address")))
+                      }) { Icon(Icons.Filled.Call, "Chiama", tint = p.text) }
+                      IconButton(onClick = {
+                          Toast.makeText(ctx, "Non disponibile via SMS", Toast.LENGTH_SHORT).show()
+                      }) { Icon(Icons.Filled.Videocam, "Video", tint = p.text) }
+                      Box {
+                          IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Altro", tint = p.text) }
+                          DropdownMenu(menu, { menu = false }) {
+                              DropdownMenuItem(text = { Text("Elimina conversazione") }, onClick = {
+                                  menu = false
+                                  if (isDef) { Repo.delete(ctx, tid); onBack() } else onDefault()
+                              })
+                          }
+                      }
+                  }
+                  Column(
+                      Modifier.weight(1f).fillMaxWidth()
+                          .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                          .background(p.panel).imePadding()
+                  ) {
+                      LazyColumn(state = state, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                          items(items.size) { idx ->
+                              when (val it = items[idx]) {
+                                  is Item.T -> Text(
+                                      it.s, color = p.sub, fontSize = 14.sp, textAlign = TextAlign.Center,
+                                      modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp)
+                                  )
+                                  is Item.B -> Bubble(it)
+                              }
+                          }
+                      }
+                      Row(
+                          Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                          verticalAlignment = Alignment.Bottom
+                      ) {
+                          Row(
+                              Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp))
+                                  .background(p.card).padding(horizontal = 12.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Icon(Icons.Outlined.AddCircleOutline, null, tint = p.text, modifier = Modifier.size(32.dp))
+                              BasicTextField(
+                                  text, { text = it },
+                                  Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 14.dp),
+                                  textStyle = TextStyle(color = p.text, fontSize = 18.sp),
+                                  cursorBrush = SolidColor(p.text),
+                                  maxLines = 6,
+                                  decorationBox = { inner ->
+                                      Box {
+                                          if (text.isEmpty()) Text("Messaggio SMS", color = p.sub, fontSize = 18.sp)
+                                          inner()
+                                      }
+                                  }
+                              )
+                              Icon(Icons.Outlined.SentimentSatisfiedAlt, null, tint = p.text, modifier = Modifier.size(32.dp))
+                          }
+                          Spacer(Modifier.width(8.dp))
+                          Box(
+                              Modifier.size(56.dp).clip(CircleShape)
+                                  .background(if (text.isBlank()) p.send.copy(alpha = 0.55f) else p.send)
+                                  .clickable(enabled = text.isNotBlank()) { doSend() },
+                              contentAlignment = Alignment.Center
+                          ) { Icon(Icons.AutoMirrored.Filled.Send, "Invia", tint = p.sendIcon, modifier = Modifier.size(28.dp)) }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          fun Bubble(i: Item.B) {
+              val p = LocalPal.current
+              val m = i.m
+              val big = 24.dp
+              val small = 4.dp
+              val shape = if (m.mine) RoundedCornerShape(
+                  topStart = big, bottomStart = big,
+                  topEnd = if (i.first) big else small, bottomEnd = if (i.last) big else small
+              ) else RoundedCornerShape(
+                  topEnd = big, bottomEnd = big,
+                  topStart = if (i.first) big else small, bottomStart = if (i.last) big else small
+              )
+              val maxW = (LocalConfiguration.current.screenWidthDp * 0.8f).dp
+              Row(
+                  Modifier.fillMaxWidth()
+                      .padding(start = if (m.mine) 16.dp else 8.dp, end = if (m.mine) 8.dp else 16.dp)
+                      .padding(top = if (i.first) 5.dp else 1.dp),
+                  horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start
+              ) {
+                  Box(
+                      Modifier.widthIn(max = maxW).clip(shape)
+                          .background(if (m.mine) p.sent else p.recv)
+                          .padding(horizontal = 20.dp, vertical = 12.dp)
+                  ) { Text(m.body, color = if (m.mine) p.sentText else p.recvText, fontSize = 18.sp) }
+              }
+          }
+
+          // ---------- Nuova chat ----------
+
+          @Composable
+          fun NewChat(onBack: () -> Unit, onPick: (String) -> Unit) {
+              val p = LocalPal.current
+              val ctx = LocalContext.current
+              var q by remember { mutableStateOf("") }
+              var src by remember { mutableStateOf(Src.ALL) }
+              var accs by remember { mutableStateOf(setOf<String>()) }
+              var dialog by remember { mutableStateOf(false) }
+              val gAccounts = remember { Contacts.googleAccounts(ctx) }
+
+              val contacts by produceState(emptyList<Contact>(), src, accs) {
+                  value = withContext(Dispatchers.IO) { Contacts.load(ctx, src, accs) }
+              }
+              val flt = contacts.filter {
+                  q.isBlank() || it.name.contains(q, true) ||
+                      it.number.replace(" ", "").contains(q.replace(" ", ""))
+              }
+              val groups = flt.sortedBy { it.name.lowercase() }
+                  .groupBy { c -> c.name.firstOrNull()?.uppercaseChar()?.takeIf { it.isLetter() } ?: '#' }
+                  .toSortedMap(compareBy { if (it == '#') '\uFFFF' else it })
+              val looksNumber = Regex("^[+0-9 ]{3,}$").matches(q.trim())
+
+              Column(Modifier.fillMaxSize().background(p.top).statusBarsPadding()) {
+                  Row(Modifier.fillMaxWidth().height(88.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                      IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Indietro", tint = p.text, modifier = Modifier.size(30.dp)) }
+                      Spacer(Modifier.width(12.dp))
+                      Text("Nuova chat", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Medium)
+                  }
+                  Row(
+                      Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(58.dp)
+                          .clip(RoundedCornerShape(29.dp)).background(p.card).padding(horizontal = 20.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Text("A:", color = p.sub, fontSize = 18.sp)
+                      Spacer(Modifier.width(24.dp))
+                      BasicTextField(
+                          q, { q = it }, Modifier.weight(1f), singleLine = true,
+                          textStyle = TextStyle(color = p.text, fontSize = 18.sp),
+                          cursorBrush = SolidColor(p.text),
+                          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                          keyboardActions = KeyboardActions(onGo = { if (looksNumber) onPick(q.trim()) }),
+                          decorationBox = { inner ->
+                              Box { if (q.isEmpty()) Text("Nome, numero di telefono o gruppo", color = p.sub, fontSize = 18.sp); inner() }
+                          }
+                      )
+                  }
+                  Row(
+                      Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      FilterChip(src == Src.ALL, { src = Src.ALL }, { Text("Tutti") })
+                      FilterChip(src == Src.SIM1, { src = Src.SIM1 }, { Text("SIM 1") })
+                      FilterChip(src == Src.SIM2, { src = Src.SIM2 }, { Text("SIM 2") })
+                      FilterChip(src == Src.PHONE, { src = Src.PHONE }, { Text("Telefono") })
+                      FilterChip(src == Src.GOOGLE, {
+                          src = Src.GOOGLE
+                          if (gAccounts.isNotEmpty()) dialog = true
+                      }, {
+                          Text(
+                              if (src == Src.GOOGLE && accs.size == 1) accs.first()
+                              else if (src == Src.GOOGLE && accs.size > 1) "Google (${accs.size})"
+                              else "Google"
+                          )
+                      })
+                  }
+                  LazyColumn(
+                      Modifier.weight(1f).fillMaxWidth(),
+                      contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp)
+                  ) {
+                      if (looksNumber) item {
+                          Row(
+                              Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(20.dp))
+                                  .background(p.card).clickable { onPick(q.trim()) }.padding(horizontal = 20.dp, vertical = 18.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Avatar(q, false, 52.dp)
+                              Spacer(Modifier.width(20.dp))
+                              Text("Invia a ${q.trim()}", color = p.text, fontSize = 20.sp)
+                          }
+                      }
+                      groups.forEach { (ch, list) ->
+                          item {
+                              Text(ch.toString(), color = p.text, fontSize = 20.sp,
+                                  modifier = Modifier.padding(start = 12.dp, top = 24.dp, bottom = 14.dp))
+                          }
+                          items(list.size) { idx ->
+                              val c = list[idx]
+                              val r = 20.dp
+                              val s = 4.dp
+                              val shape = RoundedCornerShape(
+                                  topStart = if (idx == 0) r else s, topEnd = if (idx == 0) r else s,
+                                  bottomStart = if (idx == list.lastIndex) r else s,
+                                  bottomEnd = if (idx == list.lastIndex) r else s
+                              )
+                              Row(
+                                  Modifier.fillMaxWidth().padding(bottom = 3.dp).clip(shape).background(p.card)
+                                      .clickable { onPick(c.number) }.padding(horizontal = 20.dp, vertical = 18.dp),
+                                  verticalAlignment = Alignment.CenterVertically
+                              ) {
+                                  Avatar(c.name, true, 52.dp)
+                                  Spacer(Modifier.width(20.dp))
+                                  Column {
+                                      Text(c.name, color = p.text, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                      Text(fmt(c.number), color = p.sub, fontSize = 16.sp)
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+
+              if (dialog) {
+                  var tmp by remember { mutableStateOf(accs) }
+                  AlertDialog(
+                      onDismissRequest = { dialog = false },
+                      title = { Text("Account") },
+                      text = {
+                          Column {
+                              Row(
+                                  Modifier.fillMaxWidth().clickable { tmp = emptySet() },
+                                  verticalAlignment = Alignment.CenterVertically
+                              ) {
+                                  Checkbox(tmp.isEmpty(), { tmp = emptySet() })
+                                  Text("Tutti gli account")
+                              }
+                              gAccounts.forEach { a ->
+                                  Row(
+                                      Modifier.fillMaxWidth().clickable { tmp = if (a in tmp) tmp - a else tmp + a },
+                                      verticalAlignment = Alignment.CenterVertically
+                                  ) {
+                                      Checkbox(a in tmp, { tmp = if (a in tmp) tmp - a else tmp + a })
+                                      Text(a, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                  }
+                              }
+                          }
+                      },
+                      confirmButton = { TextButton(onClick = { accs = tmp; dialog = false }) { Text("OK") } },
+                      dismissButton = { TextButton(onClick = { dialog = false }) { Text("Annulla") } }
+                  )
+              }
+          }
+          EOF
+
+      - name: Compila APK
+        working-directory: Messaggi
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Messaggi-APK
+          path: Messaggi/app/build/outputs/apk/debug/app-debug.apk
